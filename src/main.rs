@@ -57,6 +57,9 @@ impl Drop for TempDir {
 /// Download, extract frames + audio, OCR, transcribe. Returns the output dir.
 fn process(url: &str, every: f64) -> Result<PathBuf, String> {
     let id = reel_id(url).ok_or("not a reel/post/shorts URL")?;
+    if !(every.is_finite() && every > 0.0) {
+        return Err("interval must be a positive number".into());
+    }
     let base = env::var_os("WATCH_REEL_DIR").map(PathBuf::from).unwrap_or_else(|| {
         let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).unwrap_or_default();
         PathBuf::from(home).join(".cache").join("watch-reel")
@@ -232,7 +235,15 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{onscreen, reel_id, spread};
+    use super::{onscreen, process, reel_id, spread};
+    // Regression: ISSUE-001 — interval <= 0 downloaded the video, then failed inside ffmpeg
+    // Found by /qa on 2026-12-17
+    #[test]
+    fn rejects_bad_interval_before_download() {
+        for every in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(process("https://www.instagram.com/reel/ABC/", every), Err("interval must be a positive number".into()));
+        }
+    }
     #[test]
     fn onscreen_dedupes_and_stamps() {
         let lines = ["Hi there", "Hi there", "", "Next", "Next", "Bye"];
