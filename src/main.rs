@@ -57,8 +57,12 @@ impl Drop for TempDir {
 /// Download, extract frames + audio, OCR, transcribe. Returns the output dir.
 fn process(url: &str, every: f64) -> Result<PathBuf, String> {
     let id = reel_id(url).ok_or("not a reel/post/shorts URL")?;
+    if !(every.is_finite() && every > 0.0) {
+        return Err("interval must be a positive number".into());
+    }
     let base = env::var_os("WATCH_REEL_DIR").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".cache/watch-reel")
+        let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).unwrap_or_default();
+        PathBuf::from(home).join(".cache").join("watch-reel")
     });
     let out = base.join(id);
     let frames = out.join("frames");
@@ -101,26 +105,52 @@ fn process(url: &str, every: f64) -> Result<PathBuf, String> {
         return Err("frame extraction failed".into());
     }
     let jpgs = list_frames(&out);
-    match Command::new("reel-ocr").args(&jpgs).stderr(Stdio::null()).output() {
+    match ocr_command(&tmp.0).args(&jpgs).stderr(Stdio::null()).output() {
         Ok(o) if o.status.success() => {
             let text = String::from_utf8_lossy(&o.stdout);
             let _ = fs::write(out.join("onscreen.txt"), onscreen(&text.lines().collect::<Vec<_>>(), every));
         }
-        _ => eprintln!("watch-reel: on-screen text skipped (build reel-ocr: see ocr/reel-ocr.swift)"),
+        _ => eprintln!("watch-reel: on-screen text skipped (no OCR helper: see README)"),
     }
     let wav = tmp.0.join("a.wav");
     if !ff(&["-vn", "-ac", "1", "-ar", "16000", wav.to_str().unwrap()]) {
         return Err("audio extraction failed".into());
     }
-    let ok = run(Command::new("mlx_whisper")
-        .arg(&wav)
-        .args(["--model", "mlx-community/whisper-large-v3-turbo", "-f", "txt", "--verbose", "False", "-o"])
-        .arg(&tmp.0)
-        .stderr(Stdio::null()));
+    let ok = run(transcribe_command().arg(&wav).arg("-o").arg(&tmp.0).stderr(Stdio::null()));
     if !ok || fs::copy(tmp.0.join("a.txt"), out.join("transcript.txt")).is_err() {
         return Err("transcription failed".into());
     }
     Ok(out)
+}
+
+/// OCR helper: prints one line of text per image argument, in order.
+#[cfg(windows)]
+fn ocr_command(tmp: &Path) -> Command {
+    // Built-in Windows.Media.Ocr via PowerShell; the script ships inside the binary.
+    let script = tmp.join("reel-ocr.ps1");
+    let _ = fs::write(&script, include_str!("../ocr/reel-ocr.ps1"));
+    let mut c = Command::new("powershell");
+    c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(script);
+    c
+}
+#[cfg(not(windows))]
+fn ocr_command(_tmp: &Path) -> Command {
+    Command::new("reel-ocr") // ocr/reel-ocr.swift (Apple Vision)
+}
+
+/// Whisper CLI that writes `<input stem>.txt` into the dir passed after `-o`.
+#[cfg(target_os = "macos")]
+fn transcribe_command() -> Command {
+    let mut c = Command::new("mlx_whisper");
+    c.args(["--model", "mlx-community/whisper-large-v3-turbo", "-f", "txt", "--verbose", "False"]);
+    c
+}
+#[cfg(not(target_os = "macos"))]
+fn transcribe_command() -> Command {
+    // faster-whisper on CPU; int8 keeps it quick without a GPU or CUDA install.
+    let mut c = Command::new("whisper-ctranslate2");
+    c.args(["--model", "turbo", "--device", "cpu", "--compute_type", "int8", "-f", "txt", "--verbose", "False"]);
+    c
 }
 
 fn list_frames(out: &Path) -> Vec<PathBuf> {
@@ -205,7 +235,15 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{onscreen, reel_id, spread};
+    use super::{onscreen, process, reel_id, spread};
+    // Regression: ISSUE-001 — interval <= 0 downloaded the video, then failed inside ffmpeg
+    // Found by /qa on 2026-12-17
+    #[test]
+    fn rejects_bad_interval_before_download() {
+        for every in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(process("https://www.instagram.com/reel/ABC/", every), Err("interval must be a positive number".into()));
+        }
+    }
     #[test]
     fn onscreen_dedupes_and_stamps() {
         let lines = ["Hi there", "Hi there", "", "Next", "Next", "Bye"];

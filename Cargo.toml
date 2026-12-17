@@ -1,12 +1,12 @@
 [package]
 name = "watch-reel"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Turn short-form videos (Reels, Shorts) into LLM-readable context: transcript, on-screen text and key frames. CLI + MCP server."
 license = "MIT"
 repository = "https://github.com/zaid-akroush/watch-reel"
 readme = "README.md"
-keywords = ["mcp", "whisper", "ocr", "llm", "video"]
+keywords = ["mcp", "whisper", "ocr", "llm", "windows"]
 categories = ["command-line-utilities", "multimedia::video"]
 
 [dependencies]
